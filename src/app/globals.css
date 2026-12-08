@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+/* ---- "Sandalwood Dawn" (light, default) / "Indigo Night" (dark) tokens ---- */
+:root {
+  --bg: #fbf6ee;
+  --surface: rgba(255, 255, 255, 0.75);
+  --ink: #2b1e16;
+  --ink-soft: #6b5a4c;
+  --saffron: #e8871e;
+  --gold: #c9a24b;
+  --indigo: #1f2a5a;
+  --lotus: #e7a6b8;
+  --good: #2e9e6a;
+  --warn: #e0a526;
+  --alert: #d9534f;
+  --radius-sm: 14px;
+  --radius-md: 22px;
+  --radius-lg: 30px;
+}
+
+[data-theme="dark"] {
+  --bg: #0e1330;
+  --surface: rgba(31, 42, 90, 0.55);
+  --ink: #f6efe4;
+  --ink-soft: #c7bfae;
+  --saffron: #f29a38;
+  --gold: #e3c27a;
+  --indigo: #0e1330;
+  --lotus: #e7a6b8;
+  --good: #3fbf87;
+  --warn: #f0b94a;
+  --alert: #e86a66;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-saffron: var(--saffron);
+  --color-gold: var(--gold);
+  --color-indigo: var(--indigo);
+  --color-lotus: var(--lotus);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-alert: var(--alert);
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --font-display-hi: var(--font-display-hi);
+  --font-body-hi: var(--font-body-hi);
+  --radius-sm: 14px;
+  --radius-md: 22px;
+  --radius-lg: 30px;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body), var(--font-body-hi), sans-serif;
+}
+
+html[lang="hi"] body {
+  font-family: var(--font-body-hi), var(--font-body), sans-serif;
+}
+
+.font-display {
+  font-family: var(--font-display), var(--font-display-hi), serif;
+}
+
+html[lang="hi"] .font-display {
+  font-family: var(--font-display-hi), var(--font-display), serif;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

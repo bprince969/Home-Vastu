@@ -1,0 +1,373 @@
+// Phase 1 schema — covers the demand-test funnel: draft -> order -> manual
+// fulfilment -> report, plus events and a landing-page config table.
+// Tables from the full brief (Product, Referral, DiscountCode, RuleVersion,
+// RuleTestFixture, AiUsage) are added in the phase that first needs them.
+//
+// NOTE: provider is "sqlite" for local dev (no MySQL root access on this
+// machine yet). Switch to "mysql" + a real DATABASE_URL before deploying,
+// then run `pnpm db:migrate` once against the MySQL database.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Mode {
+  home
+  rented
+  before_buy
+  business
+  plot
+  room
+}
+
+enum Language {
+  en
+  hi
+}
+
+enum PackageKey {
+  home
+  complete
+  business
+}
+
+enum OrderStatus {
+  created
+  paid
+  failed
+  refunded
+}
+
+enum RuleSeverity {
+  major
+  moderate
+  minor
+}
+
+enum RuleStatus {
+  draft
+  reviewed
+  live
+}
+
+enum AssetKind {
+  plan_photo
+  plan_pdf
+  report_pdf
+  share_card
+  other
+}
+
+enum JobStatus {
+  pending
+  processing
+  done
+  failed
+}
+
+enum JobType {
+  generate_pdf
+}
+
+enum FulfilmentStatus {
+  pending
+  in_progress
+  done
+}
+
+model Draft {
+  id               String   @id @default(cuid())
+  mode             Mode     @default(home)
+  language         Language @default(en)
+  campaignSlug     String?
+  planAssetId      String?
+  planAsset        Asset?   @relation(fields: [planAssetId], references: [id])
+  planJson         String? // JSON Plan (see /lib/vastu/plan-schema.ts), set once the buyer taps "Looks right"
+  confirmed        Boolean  @default(false)
+  directionDegrees Float?
+  directionMethod  String? // "manual" or "compass"
+  directionLabel   String? // e.g. "NE"
+  directionStability String? // "stable" | "unstable" — set when directionMethod is "compass"
+  contactName      String?
+  contactPhone     String?
+  contactEmail     String?
+  consentMarketing Boolean  @default(false)
+  step             String   @default("upload") // upload | confirm | direction | contact | done
+  utm              String? // JSON-encoded UTM/click-id bag
+  reminder30SentAt DateTime? // §5.3 recovery — 30-minute nudge
+  reminder24SentAt DateTime? // §5.3 recovery — 24-hour nudge with the ₹149 single-room offer
+  comparisonGroupId String? // §4 before-buy mode — shared by every plan (draft) in one comparison session
+  slopeDirectionDegrees Float? // §4 plot mode — ground slope (down-hill direction), a second compass reading
+  slopeDirectionLabel   String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  orders Order[]
+  events Event[]
+
+  @@index([createdAt])
+}
+
+model Order {
+  id                String      @id @default(cuid())
+  draftId           String
+  draft             Draft       @relation(fields: [draftId], references: [id])
+  packageKey        PackageKey
+  amountPaise       Int
+  status            OrderStatus @default(created)
+  razorpayOrderId   String?     @unique
+  razorpayPaymentId String?
+  razorpaySignature String?
+  upsellRazorpayOrderId String? @unique // Home -> Complete one-tap upsell (§5.6), a separate small Razorpay order
+  appliedReferralId     String? // a referral code entered at checkout, applied as a discount — confirmed (marked redeemed) only once this order is paid
+  claimedCreditReferralId String? // this buyer's own earned ₹50 credit from a past referral, applied here — confirmed only once paid
+  brokerId        String? // §14 Phase 4 — set when a broker/builder spent one of their bulk credits on this order instead of paying
+  brokerAccount   BrokerAccount? @relation(fields: [brokerId], references: [id])
+  buyerName         String?
+  buyerPhone        String?
+  buyerEmail        String?
+  referralCode      String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  report          Report?
+  fulfilmentTask  ManualFulfilmentTask?
+  events          Event[]
+  ownedReferral        Referral? @relation("ReferralOwner")
+  redeemedReferral     Referral? @relation("ReferralRedemption")
+  creditClaimReferral  Referral? @relation("ReferralCreditClaim")
+  seasonalSends        SeasonalCampaignSend[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Report {
+  id              String   @id @default(cuid())
+  orderId         String   @unique
+  order           Order    @relation(fields: [orderId], references: [id])
+  slug            String   @unique
+  mode            Mode
+  planAssetId     String?
+  planJson        String? // frozen Plan JSON at generation time (see /lib/vastu/plan-schema.ts)
+  directionLabel  String?
+  directionDegrees Float?
+  firedRules      String // JSON snapshot: [{ ruleId, element, severity, points, roomWeight, explanationEn, explanationHi, fixes }]
+  score           Int
+  afterFixesScore Int
+  selectedFixes   String? // JSON array of chosen fix ids, used for the live tracker
+  language        Language @default(en)
+  pdfAssetId      String?
+  pdfAsset        Asset?   @relation("ReportPdf", fields: [pdfAssetId], references: [id])
+  pdfAssetIdHi    String? // on-demand Hindi PDF (Complete+), independent of the report's own display `language`
+  pdfAssetHi      Asset?   @relation("ReportHindiPdf", fields: [pdfAssetIdHi], references: [id])
+  status          String   @default("pending_pdf") // pending_pdf | ready
+  hindiPdfStatus  String?  // null | pending | ready
+  rescoreUsed     Boolean  @default(false) // the one free Complete re-score (§12) — false until used
+  fixReminderSentAt DateTime? // §12 fix tracker — the one 7-day nudge for unticked fixes
+  comparisonJson  String? // §4 before-buy mode — [{ draftId, label, score, afterFixesScore, isBest }], set alongside this report's own plan
+  slopeDirectionLabel String? // §4 plot mode
+  rescoreRazorpayOrderId String? @unique // a Home-tier buyer's paid ₹99 re-score, before it's confirmed
+  rescorePendingDraftId  String? // the draft holding the edited plan/direction, while its payment (if any) is pending
+  shareCardAssetId String? // §12 share card (score + mandala + brand, never the floor plan)
+  shareCardAsset   Asset?  @relation("ReportShareCard", fields: [shareCardAssetId], references: [id])
+  familyShares    FamilyShare[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  nameEn      String
+  nameHi      String
+  imageUrl    String?
+  priceRangeText String
+  amazonUrl   String?
+  flipkartUrl String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model AiUsage {
+  id          String   @id @default(cuid())
+  draftId     String?
+  orderId     String?
+  provider    String // "openai" | "gemini"
+  purpose     String // "vision" | "llm"
+  inputTokens Int      @default(0)
+  outputTokens Int     @default(0)
+  costUsd     Float    @default(0)
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Rule {
+  id             String       @id @default(cuid())
+  ruleSet        Mode         @default(home)
+  element        String
+  severity       RuleSeverity
+  points         Int
+  roomWeight     Float        @default(1)
+  condition      String? // JSON, see /lib/vastu/condition-schema.ts RuleCondition — null means admin-only/manual (Phase 1 style)
+  explanationEn  String
+  explanationHi  String
+  fixes          String // JSON array, see /lib/vastu/types.ts Fix
+  status         RuleStatus   @default(draft)
+  isPlaceholder  Boolean      @default(true)
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([ruleSet, status])
+}
+
+model Asset {
+  id          String      @id @default(cuid())
+  key         String      @unique
+  contentType String
+  sizeBytes   Int
+  kind        AssetKind
+  createdAt   DateTime    @default(now())
+
+  drafts            Draft[]
+  reports           Report[] @relation("ReportPdf")
+  reportsHindiPdf   Report[] @relation("ReportHindiPdf")
+  reportsShareCard  Report[] @relation("ReportShareCard")
+}
+
+model Job {
+  id        String    @id @default(cuid())
+  type      JobType
+  payload   String // JSON
+  status    JobStatus @default(pending)
+  attempts  Int       @default(0)
+  lastError String?
+  runAfter  DateTime  @default(now())
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([status, runAfter])
+}
+
+model Event {
+  id        String   @id @default(cuid())
+  sessionId String
+  draftId   String?
+  draft     Draft?   @relation(fields: [draftId], references: [id])
+  orderId   String?
+  order     Order?   @relation(fields: [orderId], references: [id])
+  name      String // landing_view | upload_started | direction_confirmed | contact_submitted | checkout_started | purchase | ...
+  props     String? // JSON
+  utm       String? // JSON
+  createdAt DateTime @default(now())
+
+  @@index([name, createdAt])
+  @@index([sessionId])
+}
+
+model ManualFulfilmentTask {
+  id         String           @id @default(cuid())
+  orderId    String           @unique
+  order      Order            @relation(fields: [orderId], references: [id])
+  status     FulfilmentStatus @default(pending)
+  assignedTo String?
+  notes      String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+}
+
+model CampaignLandingPage {
+  id              String     @id @default(cuid())
+  slug            String     @unique
+  mode            Mode       @default(home)
+  headlineEn      String
+  headlineHi      String
+  subheadlineEn   String
+  subheadlineHi   String
+  defaultPackage  PackageKey @default(complete)
+  language        Language   @default(en)
+  heroVideoUrl    String?
+  active          Boolean    @default(true)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+}
+
+/// §12 — a read-only, revocable link a buyer can send to family.
+model FamilyShare {
+  id        String   @id @default(cuid())
+  reportId  String
+  report    Report   @relation(fields: [reportId], references: [id])
+  slug      String   @unique
+  revoked   Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+/// §12 — "Give ₹50 off, get ₹50 back". One code per paid order; redeeming it
+/// discounts the NEW order, and credits the code's owner on their own next one.
+model Referral {
+  id                  String    @id @default(cuid())
+  code                String    @unique
+  ownerOrderId        String    @unique
+  ownerOrder          Order     @relation("ReferralOwner", fields: [ownerOrderId], references: [id])
+  creditPaise         Int       @default(5000)
+  redeemedByOrderId   String?   @unique
+  redeemedByOrder     Order?    @relation("ReferralRedemption", fields: [redeemedByOrderId], references: [id])
+  redeemedAt          DateTime?
+  creditClaimedOrderId String?  @unique
+  creditClaimedOrder  Order?    @relation("ReferralCreditClaim", fields: [creditClaimedOrderId], references: [id])
+  creditClaimedAt     DateTime?
+  createdAt           DateTime  @default(now())
+}
+
+/// §14 Phase 4 — broker/builder plan: bulk credits + white-label reports for
+/// listings. Billing (~₹999/month) is admin-managed for now (see memory) —
+/// an admin tops up `creditBalance` after an offline/manual charge; there's
+/// no live Razorpay subscription integration yet.
+model BrokerAccount {
+  id             String   @id @default(cuid())
+  companyName    String
+  brandName      String // shown on reports instead of the main BRAND name (white-label)
+  contactEmail   String
+  contactPhone   String?
+  token          String   @unique // bearer of the broker's dashboard link — no password, like a family-share link
+  creditBalance  Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orders Order[]
+}
+
+/// §12 seasonal reminders — admin-triggered (Diwali's date isn't computable
+/// without a lunar-calendar library), deduped per order so a double-click
+/// never sends the same campaign twice to the same buyer.
+model SeasonalCampaignSend {
+  id          String   @id @default(cuid())
+  campaignKey String // e.g. "diwali_cleaning", "griha_pravesh"
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id])
+  sentAt      DateTime @default(now())
+
+  @@unique([campaignKey, orderId])
+}
+
+// Chrome/web-push: a browser's FCM registration token, captured by the
+// landing page's 10-second permission prompt, so we can broadcast a
+// notification to it later from /admin/push (no buyer identity needed —
+// this can happen before anyone has uploaded a plan or paid).
+model PushSubscription {
+  id         String    @id @default(cuid())
+  token      String    @unique
+  userAgent  String?
+  lang       String?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  disabledAt DateTime? // set once Firebase reports the token as invalid/unregistered
+}
